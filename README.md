@@ -10,6 +10,10 @@ Ultra-fast, header-only C++17 rendering UI for Android (`GLES3` + `EGL` + `Nativ
 - `examples/jetpack_ai_assistant/` — Jetpack Compose comparison app.
 - `tests/` — Host unit tests and microbenchmarks (`cui_tests`, `cui_compose_tests`).
 
+## Documentation
+
+See [USAGE.md](USAGE.md) for full API, CSS styling, layout, drawer, hooks, and `PhysicsConfig` guidelines.
+
 ## Build & Test
 
 ```bash
