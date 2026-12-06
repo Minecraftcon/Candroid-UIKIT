@@ -1,0 +1,13 @@
+# Build outputs
+build/
+build_apk/
+.gradle/
+**/build/
+*.apk
+*.aab
+*.so
+*.o
+*.a
+*.keystore
+local.properties
+.DS_Store
