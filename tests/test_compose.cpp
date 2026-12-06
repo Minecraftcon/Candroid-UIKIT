@@ -164,12 +164,44 @@ static void test_physics_config_and_drawer() {
     assert(bg_st.scroll_y == 0.0f);
 }
 
+static void test_icons_and_svg() {
+    cc::VectorIcon svg = cc::parse_svg(R"(
+        <svg viewBox="0 0 24 24" stroke-width="2">
+            <path d="M4 12h16M4 6h16M4 18h16"/>
+            <circle cx="12" cy="12" r="3"/>
+        </svg>
+    )");
+    assert(svg.view_w == 24.0f && svg.view_h == 24.0f);
+    assert(svg.segs.size() == 3);
+    assert(svg.circles.size() == 1);
+
+    auto rgba = cc::rasterize_vector_rgba(cc::icons::Send(), 32);
+    assert(rgba.size() == 32u * 32u * 4u);
+    int nonzero_alpha = 0;
+    for (size_t i = 3; i < rgba.size(); i += 4) {
+        if (rgba[i] > 128) ++nonzero_alpha;
+    }
+    assert(nonzero_alpha > 20);
+
+    cui::Context ui;
+    cc::ComposeScope compose;
+    ui.begin_frame(360.0f, 640.0f, 1.0f, 0.016f);
+    compose.begin(ui, 360.0f, 640.0f, 0.016f);
+    compose.Row(cc::mod().fill_max_width(), cc::Arrangement::spaced_by(8.0f), cc::Alignment::CenterVertically(), [&]() {
+        compose.Icon(cc::icons::Menu(), 20.0f);
+        compose.IconSvg(R"(<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>)", 20.0f);
+    });
+    compose.end();
+    ui.end_frame();
+}
+
 int main() {
     test_constraints_and_alignment();
     test_arrangements();
     test_hooks_and_effects();
     test_compose_layout_widgets_and_lazy_column();
     test_physics_config_and_drawer();
+    test_icons_and_svg();
     std::printf("All cui_compose tests passed.\n");
     return 0;
 }

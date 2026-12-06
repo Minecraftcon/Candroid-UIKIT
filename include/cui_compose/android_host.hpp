@@ -141,7 +141,11 @@ private:
 
                     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
                     glClear(GL_COLOR_BUFFER_BIT);
-                    renderer_.render(ui.draw_list(), phys_w, phys_h, system_font.texture_id());
+                    std::vector<TextureBinding> bindings;
+                    const auto& src_b = compose.texture_bindings();
+                    bindings.reserve(src_b.size());
+                    for (const auto& b : src_b) bindings.push_back({b.instance_index, b.tex_id});
+                    renderer_.render(ui.draw_list(), phys_w, phys_h, system_font.texture_id(), bindings);
                     eglSwapBuffers(display_, surface_);
                 }
             }

@@ -5,8 +5,14 @@
 #include <GLES3/gl3.h>
 #include <algorithm>
 #include <cstddef>
+#include <vector>
 
 namespace cui::compose {
+
+struct TextureBinding {
+    size_t instance_index = 0;
+    GLuint tex_id = 0;
+};
 
 class ComposeRenderer {
 public:
@@ -57,6 +63,7 @@ public:
             "in vec4 v_border_color;\n"
             "in vec3 v_params;\n"
             "uniform sampler2D u_font;\n"
+            "uniform sampler2D u_tex;\n"
             "out vec4 frag_color;\n"
             "float sd_rounded_box(vec2 p, vec2 half_sz, float r) {\n"
             "    vec2 q = abs(p) - half_sz + vec2(r);\n"
@@ -72,6 +79,19 @@ public:
             "        float cov = texture(u_font, v_uv).r;\n"
             "        if (cov <= 0.01) discard;\n"
             "        frag_color = vec4(v_color.rgb, v_color.a * cov);\n"
+            "        return;\n"
+            "    }\n"
+            "    if (kind == 3) {\n"
+            "        vec4 texel = texture(u_tex, v_uv) * v_color;\n"
+            "        if (texel.a <= 0.005) discard;\n"
+            "        if (v_params.x > 0.0) {\n"
+            "            vec2 half_sz = v_size * 0.5;\n"
+            "            float r = min(v_params.x, min(half_sz.x, half_sz.y));\n"
+            "            float dist = sd_rounded_box(v_local - half_sz, half_sz, r);\n"
+            "            float aa = 1.0 - smoothstep(-0.75, 0.75, dist);\n"
+            "            texel.a *= aa;\n"
+            "        }\n"
+            "        frag_color = texel;\n"
             "        return;\n"
             "    }\n"
             "    vec2 half_sz = v_size * 0.5;\n"
@@ -111,6 +131,7 @@ public:
 
         u_viewport_ = glGetUniformLocation(program_, "u_viewport");
         u_font_ = glGetUniformLocation(program_, "u_font");
+        u_tex_ = glGetUniformLocation(program_, "u_tex");
 
         uint8_t atlas[128 * 64];
         cui::generate_font_atlas_r8(atlas);
@@ -158,7 +179,9 @@ public:
         capacity_ = 0;
     }
 
-    void render(const cui::DrawList& list, int physical_w, int physical_h, GLuint override_font_tex = 0) {
+    void render(const cui::DrawList& list, int physical_w, int physical_h,
+                GLuint override_font_tex = 0,
+                const std::vector<TextureBinding>& tex_bindings = {}) {
         const auto& instances = list.instances();
         if (instances.empty() || !program_) return;
 
@@ -174,17 +197,43 @@ public:
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, override_font_tex ? override_font_tex : fallback_font_tex_);
         glUniform1i(u_font_, 0);
+        glUniform1i(u_tex_, 1);
 
         glBindVertexArray(vao_);
         glBindBuffer(GL_ARRAY_BUFFER, vbo_);
 
-        const size_t count = instances.size();
-        if (count > capacity_) {
-            capacity_ = std::max(count, capacity_ ? capacity_ * 2 : size_t{1024});
+        const size_t total = instances.size();
+        if (total > capacity_) {
+            capacity_ = std::max(total, capacity_ ? capacity_ * 2 : size_t{1024});
             glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(capacity_ * sizeof(cui::DrawInstance)), nullptr, GL_STREAM_DRAW);
         }
-        glBufferSubData(GL_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(count * sizeof(cui::DrawInstance)), instances.data());
-        glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
+
+        auto flush_span = [&](size_t start, size_t count) {
+            if (count == 0) return;
+            glBufferSubData(GL_ARRAY_BUFFER, 0,
+                            static_cast<GLsizeiptr>(count * sizeof(cui::DrawInstance)),
+                            instances.data() + start);
+            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, static_cast<GLsizei>(count));
+        };
+
+        if (tex_bindings.empty()) {
+            flush_span(0, total);
+        } else {
+            size_t cursor = 0;
+            for (const auto& tb : tex_bindings) {
+                if (tb.instance_index >= total) continue;
+                if (tb.instance_index > cursor) {
+                    flush_span(cursor, tb.instance_index - cursor);
+                }
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, tb.tex_id);
+                flush_span(tb.instance_index, 1);
+                cursor = tb.instance_index + 1;
+            }
+            if (cursor < total) {
+                flush_span(cursor, total - cursor);
+            }
+        }
         glBindVertexArray(0);
     }
 
@@ -208,6 +257,7 @@ private:
     GLuint fallback_font_tex_ = 0;
     GLint u_viewport_ = -1;
     GLint u_font_ = -1;
+    GLint u_tex_ = -1;
     size_t capacity_ = 0;
 };
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "hooks.hpp"
+#include "icons.hpp"
 #include "layout.hpp"
 #include "modifiers.hpp"
 #include "system_font.hpp"
@@ -70,6 +71,12 @@ public:
     HookRuntime& runtime() { return hooks_; }
     void set_font(const SystemFontAtlas* font) { font_ = font; }
 
+    struct TextureBindingEntry {
+        size_t instance_index = 0;
+        uint32_t tex_id = 0;
+    };
+    const std::vector<TextureBindingEntry>& texture_bindings() const { return tex_bindings_; }
+
     // Runtime hook shortcuts
     template <typename T, typename Factory>
     T& remember(std::string_view key, Factory&& factory) {
@@ -115,6 +122,7 @@ public:
         nodes_.clear();
         parent_stack_.clear();
         pending_clicks_.clear();
+        tex_bindings_.clear();
         top_hit_node_ = -1;
         input_blocked_ = false;
         active_drawer_dragging_ = false;
@@ -280,6 +288,42 @@ public:
         nodes_[idx].slider_val = std::clamp(progress, 0.0f, 1.0f);
     }
 
+    // -------------------------------------------------------------------------
+    // Universal Icons & Images (VectorIcon, SVG, RGBA Texture2D)
+    // -------------------------------------------------------------------------
+
+    void Icon(const VectorIcon& vec, float size_dp = 18.0f,
+              cui::Color tint = cui::Color{0}, Modifier m = {}) {
+        if (m.width < 0.0f) m.set_width(size_dp);
+        if (m.height < 0.0f) m.set_height(size_dp);
+        int idx = alloc_node(NodeKind::Icon, std::move(m));
+        auto& n = nodes_[idx];
+        n.fg_color = tint.rgba != 0 ? tint : theme_->text;
+        n.vec_icon = vec;
+        n.icon_px = std::max(32, static_cast<int>(std::round(size_dp * 2.5f)));
+    }
+
+    void IconSvg(std::string_view svg_xml, float size_dp = 18.0f,
+                 cui::Color tint = cui::Color{0}, Modifier m = {}) {
+        uint64_t h = cui::hash_id(svg_xml);
+        std::string key = "svg_" + std::to_string(h);
+        const VectorIcon& cached = hooks_.remember<VectorIcon>(key, [&]() {
+            return parse_svg(svg_xml);
+        });
+        Icon(cached, size_dp, tint, std::move(m));
+    }
+
+    void Image(Texture2D tex, float width_dp, float height_dp, float radius = 0.0f,
+               cui::Color tint = cui::Color::hex(0xFFFFFF), Modifier m = {}) {
+        if (m.width < 0.0f) m.set_width(width_dp);
+        if (m.height < 0.0f) m.set_height(height_dp);
+        int idx = alloc_node(NodeKind::Image, std::move(m));
+        auto& n = nodes_[idx];
+        n.image_tex = tex;
+        n.fg_color = tint;
+        n.bg_radius_override = radius;
+    }
+
     struct DrawerState {
         bool is_open = false;
         float progress = 0.0f;
@@ -419,6 +463,8 @@ private:
         Switch,
         Slider,
         Progress,
+        Icon,
+        Image,
         LazyColumn,
     };
 
@@ -457,6 +503,12 @@ private:
         int lazy_first = 0;
         int lazy_last = -1;
         float lazy_stride = 48.0f;
+
+        // Icon / Image
+        VectorIcon vec_icon{};
+        int icon_px = 48;
+        Texture2D image_tex{};
+        float bg_radius_override = 0.0f;
 
         // Measure / Place results
         float measured_w = 0.0f;
@@ -583,6 +635,11 @@ private:
 
             case NodeKind::Progress:
                 content_sz = {inner_c.has_bounded_w() ? inner_c.max_w : 180.0f, 8.0f};
+                break;
+
+            case NodeKind::Icon:
+            case NodeKind::Image:
+                content_sz = {inner_c.constrain_w(18.0f), inner_c.constrain_h(18.0f)};
                 break;
 
             case NodeKind::Box:
@@ -888,6 +945,32 @@ private:
                 break;
             }
 
+            case NodeKind::Icon: {
+                Texture2D tex = resolve_vector_texture(n.vec_icon, n.icon_px);
+                if (tex.valid()) {
+                    emit_texture_rect(rect, tex.id, ds.apply_alpha(n.fg_color), 0.0f);
+                } else {
+                    // Host fallback: draw bounding/stroke approximation
+                    float sx = rect.w / std::max(1.0f, n.vec_icon.view_w);
+                    float sy = rect.h / std::max(1.0f, n.vec_icon.view_h);
+                    for (const auto& c : n.vec_icon.circles) {
+                        ds.draw_circle(n.fg_color, c.r * sx, {c.cx * sx, c.cy * sy});
+                    }
+                    for (const auto& r : n.vec_icon.rects) {
+                        ds.draw_round_rect(n.fg_color, r.rx * sx, cui::Color{0}, 0.0f,
+                                           {r.x * sx, r.y * sy}, {r.w * sx, r.h * sy});
+                    }
+                }
+                break;
+            }
+
+            case NodeKind::Image: {
+                if (n.image_tex.valid()) {
+                    emit_texture_rect(rect, n.image_tex.id, ds.apply_alpha(n.fg_color), n.bg_radius_override);
+                }
+                break;
+            }
+
             case NodeKind::LazyColumn: {
                 if (n.lazy_state) {
                     auto* st = n.lazy_state;
@@ -991,6 +1074,57 @@ private:
             dl_->pop_clip();
         }
         input_blocked_ = prev_blocked;
+    }
+
+    void emit_texture_rect(cui::Rect r, uint32_t tex_id, cui::Color tint, float radius) {
+        if (!dl_ || !tex_id) return;
+        const float dpi = dl_->dpi_scale();
+        const cui::Rect clip_l = dl_->current_clip_logical();
+        cui::DrawInstance inst{};
+        inst.rect[0] = r.x * dpi;
+        inst.rect[1] = r.y * dpi;
+        inst.rect[2] = r.w * dpi;
+        inst.rect[3] = r.h * dpi;
+        inst.clip[0] = clip_l.x * dpi;
+        inst.clip[1] = clip_l.y * dpi;
+        inst.clip[2] = (clip_l.x + clip_l.w) * dpi;
+        inst.clip[3] = (clip_l.y + clip_l.h) * dpi;
+        inst.uv[0] = 0;
+        inst.uv[1] = 0;
+        inst.uv[2] = 65535;
+        inst.uv[3] = 65535;
+        inst.color = tint.rgba;
+        inst.radius = radius * dpi;
+        inst.kind = static_cast<float>(cui::DrawKind::TextureRect);
+        size_t idx = dl_->instance_count();
+        dl_->mutable_instances().push_back(inst);
+        tex_bindings_.push_back({idx, tex_id});
+    }
+
+    Texture2D resolve_vector_texture(const VectorIcon& vec, int px_size) {
+#ifdef __ANDROID__
+        // Hash vector geometry + px_size for persistent GPU texture caching
+        uint32_t h = static_cast<uint32_t>(px_size) * 16777619u;
+        auto mix_f = [&](float f) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &f, sizeof(bits));
+            h ^= bits;
+            h *= 16777619u;
+        };
+        for (const auto& s : vec.segs) { mix_f(s.x0); mix_f(s.y0); mix_f(s.x1); mix_f(s.y1); }
+        for (const auto& c : vec.circles) { mix_f(c.cx); mix_f(c.cy); mix_f(c.r); }
+        for (const auto& r : vec.rects) { mix_f(r.x); mix_f(r.y); mix_f(r.w); mix_f(r.h); }
+        std::string key = "vec_" + std::to_string(h);
+        struct CachedTex { Texture2D tex; };
+        auto& entry = hooks_.remember<CachedTex>(key, [&]() {
+            auto rgba = rasterize_vector_rgba(vec, px_size);
+            return CachedTex{upload_rgba_texture(rgba.data(), px_size, px_size, true)};
+        });
+        return entry.tex;
+#else
+        (void)vec; (void)px_size;
+        return {};
+#endif
     }
 
     void update_drawer_physics(DrawerState& st, float drawer_width) {
@@ -1123,6 +1257,7 @@ private:
     std::vector<Node> nodes_;
     std::vector<int> parent_stack_;
     std::vector<int> pending_clicks_;
+    std::vector<TextureBindingEntry> tex_bindings_;
     int top_hit_node_ = -1;
     bool slider_dragging_ = false;
     bool input_blocked_ = false;

@@ -156,7 +156,10 @@ struct AtlasCuiApp : cc::ComposeAndroidApp {
             // Top Bar
             compose.Row(cc::mod().fill_max_width().css(".topbar"), cc::Arrangement::SpaceBetween(), cc::Alignment::CenterVertically(), [&]() {
                 compose.Row(cc::mod(), cc::Arrangement::spaced_by(6.0f), cc::Alignment::CenterVertically(), [&]() {
-                    compose.Button("Drawer", [&]() { drawer_state.open(); }, cc::mod().css(".btn-pri"), true);
+                    compose.Box(cc::mod().css(".btn-pri").clickable([&]() { drawer_state.open(); }),
+                                cc::Alignment::Center(), false, [&]() {
+                        compose.Icon(cc::icons::Menu(), 15.0f, ui.theme.accent_text);
+                    });
                     compose.Button(sidebar_open ? "Hide" : "Side", [&]() { sidebar_open = !sidebar_open; }, cc::mod().css(".btn-sec"), false);
                     compose.Column(cc::mod(), cc::Arrangement::spaced_by(2.0f), cc::Alignment::Start(), [&]() {
                         compose.Text("Atlas AI", {}, ui.theme.text, 2.0f);
@@ -223,15 +226,22 @@ struct AtlasCuiApp : cc::ComposeAndroidApp {
                             char pbuf[32];
                             std::snprintf(pbuf, sizeof(pbuf), "%s", presets[prompt_preset]);
                             compose.Text(pbuf, cc::mod().weight(1.0f), ui.theme.text_muted, 1.25f);
-                            compose.Button("Send", [&]() {
+                            compose.Box(cc::mod().css(".btn-pri").clickable([&]() {
                                 std::string p = presets[prompt_preset];
                                 messages.push_back({true, "YOU", "Run " + p + ".", 14});
                                 messages.push_back({false, "ATLAS", p + ": 1 draw call.", 36});
-                            }, cc::mod().css(".btn-pri"), true);
-                            compose.Button("Clear", [&]() {
+                            }), cc::Alignment::Center(), false, [&]() {
+                                compose.Row(cc::mod(), cc::Arrangement::spaced_by(5.0f), cc::Alignment::CenterVertically(), [&]() {
+                                    compose.Icon(cc::icons::Send(), 13.0f, ui.theme.accent_text);
+                                    compose.Text("Send", {}, ui.theme.accent_text, 1.35f);
+                                });
+                            });
+                            compose.Box(cc::mod().css(".btn-del").clickable([&]() {
                                 messages.clear();
                                 messages.push_back({false, "ATLAS", "Context cleared.", 8});
-                            }, cc::mod().css(".btn-del"), false);
+                            }), cc::Alignment::Center(), false, [&]() {
+                                compose.Icon(cc::icons::Trash(), 14.0f, cui::Color::hex(0x9F2F2D));
+                            });
                         });
                     } else if (active_tab == 1) {
                         compose.Card(cc::mod().fill_max_width(), [&]() {
