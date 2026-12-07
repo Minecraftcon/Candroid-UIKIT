@@ -1,9 +1,12 @@
 #pragma once
 
+#include "render_backend.hpp"
 #include <cui/cui.hpp>
 
 #ifdef __ANDROID__
-  #include <GLES3/gl3.h>
+  #if CUI_BACKEND_GLES
+    #include <GLES3/gl3.h>
+  #endif
   #include <android/bitmap.h>
   #include <android/native_activity.h>
   #include <jni.h>
@@ -36,6 +39,12 @@ struct Texture2D {
 inline Texture2D upload_rgba_texture(const uint8_t* rgba, int w, int h, bool linear = true) {
     Texture2D tex{};
     if (!rgba || w <= 0 || h <= 0) return tex;
+    if (auto& up = default_texture_uploader()) {
+        tex.id = up(rgba, w, h, true);
+        if (tex.id) { tex.width = w; tex.height = h; }
+        return tex;
+    }
+#if CUI_BACKEND_GLES
     GLuint tid = 0;
     glGenTextures(1, &tid);
     glBindTexture(GL_TEXTURE_2D, tid);
@@ -49,13 +58,23 @@ inline Texture2D upload_rgba_texture(const uint8_t* rgba, int w, int h, bool lin
     tex.id = tid;
     tex.width = w;
     tex.height = h;
+#else
+    (void)linear;
+#endif
     return tex;
 }
 
 inline void destroy_texture(Texture2D& tex) {
     if (tex.id) {
-        GLuint tid = tex.id;
-        glDeleteTextures(1, &tid);
+        if (auto& del = default_texture_destroyer()) {
+            del(tex.id);
+        }
+#if CUI_BACKEND_GLES
+        else {
+            GLuint tid = tex.id;
+            glDeleteTextures(1, &tid);
+        }
+#endif
         tex = {};
     }
 }
@@ -196,17 +215,33 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
         char buf[32];
         size_t len = 0;
         if (c == '-' || c == '+') buf[len++] = d[i++];
-        while (i < n && len < sizeof(buf) - 1 &&
-               (std::isdigit(static_cast<unsigned char>(d[i])) || d[i] == '.')) {
-            buf[len++] = d[i++];
+        bool has_dot = false;
+        while (i < n && len < sizeof(buf) - 1) {
+            char ch = d[i];
+            if (std::isdigit(static_cast<unsigned char>(ch))) {
+                buf[len++] = d[i++];
+            } else if (ch == '.' && !has_dot) {
+                has_dot = true;
+                buf[len++] = d[i++];
+            } else {
+                break;
+            }
         }
         buf[len] = '\0';
         val = std::strtof(buf, nullptr);
         return true;
     };
+    auto read_flag = [&](bool& flag) -> bool {
+        skip_sep();
+        if (i >= n || (d[i] != '0' && d[i] != '1')) return false;
+        flag = (d[i++] == '1');
+        return true;
+    };
 
     char cmd = 0;
+    char prev_uc = 0;
     float cx = 0.0f, cy = 0.0f, sx = 0.0f, sy = 0.0f;
+    float lcx = 0.0f, lcy = 0.0f;
 
     while (i < n) {
         skip_sep();
@@ -221,6 +256,8 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
         if (cmd == 'Z' || cmd == 'z') {
             out.line(cx, cy, sx, sy);
             cx = sx; cy = sy;
+            lcx = cx; lcy = cy;
+            prev_uc = 'Z';
             cmd = 0;
             continue;
         }
@@ -234,6 +271,8 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
             cx = rel ? (cx + x) : x;
             cy = rel ? (cy + y) : y;
             sx = cx; sy = cy;
+            lcx = cx; lcy = cy;
+            prev_uc = 'M';
             cmd = rel ? 'l' : 'L';
         } else if (uc == 'L') {
             float x = 0, y = 0;
@@ -242,22 +281,38 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
             float ny = rel ? (cy + y) : y;
             out.line(cx, cy, nx, ny);
             cx = nx; cy = ny;
+            lcx = cx; lcy = cy;
+            prev_uc = 'L';
         } else if (uc == 'H') {
             float x = 0;
             if (!read_num(x)) break;
             float nx = rel ? (cx + x) : x;
             out.line(cx, cy, nx, cy);
             cx = nx;
+            lcx = cx; lcy = cy;
+            prev_uc = 'H';
         } else if (uc == 'V') {
             float y = 0;
             if (!read_num(y)) break;
             float ny = rel ? (cy + y) : y;
             out.line(cx, cy, cx, ny);
             cy = ny;
-        } else if (uc == 'Q') {
-            float x1 = 0, y1 = 0, x = 0, y = 0;
-            if (!read_num(x1) || !read_num(y1) || !read_num(x) || !read_num(y)) break;
-            float ax1 = rel ? (cx + x1) : x1, ay1 = rel ? (cy + y1) : y1;
+            lcx = cx; lcy = cy;
+            prev_uc = 'V';
+        } else if (uc == 'Q' || uc == 'T') {
+            float ax1 = cx, ay1 = cy, x = 0, y = 0;
+            if (uc == 'Q') {
+                float x1 = 0, y1 = 0;
+                if (!read_num(x1) || !read_num(y1) || !read_num(x) || !read_num(y)) break;
+                ax1 = rel ? (cx + x1) : x1;
+                ay1 = rel ? (cy + y1) : y1;
+            } else {
+                if (!read_num(x) || !read_num(y)) break;
+                if (prev_uc == 'Q' || prev_uc == 'T') {
+                    ax1 = 2.0f * cx - lcx;
+                    ay1 = 2.0f * cy - lcy;
+                }
+            }
             float nx = rel ? (cx + x) : x, ny = rel ? (cy + y) : y;
             float px = cx, py = cy;
             for (int s = 1; s <= 6; ++s) {
@@ -268,11 +323,23 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
                 out.line(px, py, bx, by);
                 px = bx; py = by;
             }
+            lcx = ax1; lcy = ay1;
             cx = nx; cy = ny;
-        } else if (uc == 'C') {
-            float x1 = 0, y1 = 0, x2 = 0, y2 = 0, x = 0, y = 0;
-            if (!read_num(x1) || !read_num(y1) || !read_num(x2) || !read_num(y2) || !read_num(x) || !read_num(y)) break;
-            float ax1 = rel ? (cx + x1) : x1, ay1 = rel ? (cy + y1) : y1;
+            prev_uc = uc;
+        } else if (uc == 'C' || uc == 'S') {
+            float ax1 = cx, ay1 = cy, x2 = 0, y2 = 0, x = 0, y = 0;
+            if (uc == 'C') {
+                float x1 = 0, y1 = 0;
+                if (!read_num(x1) || !read_num(y1) || !read_num(x2) || !read_num(y2) || !read_num(x) || !read_num(y)) break;
+                ax1 = rel ? (cx + x1) : x1;
+                ay1 = rel ? (cy + y1) : y1;
+            } else {
+                if (!read_num(x2) || !read_num(y2) || !read_num(x) || !read_num(y)) break;
+                if (prev_uc == 'C' || prev_uc == 'S') {
+                    ax1 = 2.0f * cx - lcx;
+                    ay1 = 2.0f * cy - lcy;
+                }
+            }
             float ax2 = rel ? (cx + x2) : x2, ay2 = rel ? (cy + y2) : y2;
             float nx = rel ? (cx + x) : x, ny = rel ? (cy + y) : y;
             float px = cx, py = cy;
@@ -284,7 +351,65 @@ inline void parse_svg_path_d(std::string_view d, VectorIcon& out) {
                 out.line(px, py, bx, by);
                 px = bx; py = by;
             }
+            lcx = ax2; lcy = ay2;
             cx = nx; cy = ny;
+            prev_uc = uc;
+        } else if (uc == 'A') {
+            float rx = 0, ry = 0, xrot_deg = 0, x = 0, y = 0;
+            bool large_arc = false, sweep = false;
+            if (!read_num(rx) || !read_num(ry) || !read_num(xrot_deg) ||
+                !read_flag(large_arc) || !read_flag(sweep) ||
+                !read_num(x) || !read_num(y)) break;
+            float nx = rel ? (cx + x) : x;
+            float ny = rel ? (cy + y) : y;
+            rx = std::abs(rx); ry = std::abs(ry);
+            if (rx < 1e-4f || ry < 1e-4f || (std::abs(nx - cx) < 1e-4f && std::abs(ny - cy) < 1e-4f)) {
+                out.line(cx, cy, nx, ny);
+            } else {
+                constexpr float kPi = 3.14159265358979323846f;
+                float phi = xrot_deg * (kPi / 180.0f);
+                float cphi = std::cos(phi), sphi = std::sin(phi);
+                float dx2 = (cx - nx) * 0.5f, dy2 = (cy - ny) * 0.5f;
+                float x1p = cphi * dx2 + sphi * dy2;
+                float y1p = -sphi * dx2 + cphi * dy2;
+                float lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+                if (lam > 1.0f) {
+                    float s = std::sqrt(lam);
+                    rx *= s; ry *= s;
+                }
+                float num = std::max(0.0f, rx*rx*ry*ry - rx*rx*y1p*y1p - ry*ry*x1p*x1p);
+                float den = rx*rx*y1p*y1p + ry*ry*x1p*x1p;
+                float fac = (den > 1e-6f) ? std::sqrt(num / den) : 0.0f;
+                if (large_arc == sweep) fac = -fac;
+                float cxp = fac * (rx * y1p / ry);
+                float cyp = fac * (-ry * x1p / rx);
+                float acx = cphi * cxp - sphi * cyp + (cx + nx) * 0.5f;
+                float acy = sphi * cxp + cphi * cyp + (cy + ny) * 0.5f;
+                auto vec_ang = [](float ux, float uy, float vx, float vy) {
+                    float dot = ux * vx + uy * vy;
+                    float len = std::sqrt((ux*ux + uy*uy) * (vx*vx + vy*vy));
+                    float c = std::clamp(len > 1e-6f ? (dot / len) : 1.0f, -1.0f, 1.0f);
+                    float a = std::acos(c);
+                    return (ux * vy - uy * vx < 0.0f) ? -a : a;
+                };
+                float t1 = vec_ang(1.0f, 0.0f, (x1p - cxp) / rx, (y1p - cyp) / ry);
+                float dt = vec_ang((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+                if (!sweep && dt > 0.0f) dt -= 2.0f * kPi;
+                if (sweep && dt < 0.0f) dt += 2.0f * kPi;
+                float px = cx, py = cy;
+                const int segs = 8;
+                for (int s = 1; s <= segs; ++s) {
+                    float ang = t1 + dt * (static_cast<float>(s) / static_cast<float>(segs));
+                    float ex = rx * std::cos(ang), ey = ry * std::sin(ang);
+                    float bx = cphi * ex - sphi * ey + acx;
+                    float by = sphi * ex + cphi * ey + acy;
+                    out.line(px, py, bx, by);
+                    px = bx; py = by;
+                }
+            }
+            cx = nx; cy = ny;
+            lcx = cx; lcy = cy;
+            prev_uc = 'A';
         } else {
             float dummy = 0;
             if (!read_num(dummy)) break;
@@ -483,7 +608,15 @@ inline VectorIcon Sliders() {
         .line(20, 21, 20, 16).line(20, 12, 20, 3).line(18, 16, 22, 16);
 }
 inline VectorIcon Settings() {
-    return VectorIcon{}.circle(12, 12, 3).circle(12, 12, 8);
+    VectorIcon v;
+    v.circle(12, 12, 3).circle(12, 12, 6.5f);
+    constexpr float kPi = 3.14159265f;
+    for (int i = 0; i < 8; ++i) {
+        float a = static_cast<float>(i) * (kPi * 0.25f);
+        v.line(12.0f + std::cos(a) * 6.5f, 12.0f + std::sin(a) * 6.5f,
+               12.0f + std::cos(a) * 9.5f, 12.0f + std::sin(a) * 9.5f);
+    }
+    return v;
 }
 inline VectorIcon MessageSquare() {
     return VectorIcon{}.path("M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z");

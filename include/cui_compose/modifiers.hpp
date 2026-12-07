@@ -3,6 +3,7 @@
 #include "layout.hpp"
 
 #include <cui/cui.hpp>
+#include <cmath>
 #include <functional>
 #include <string_view>
 
@@ -73,6 +74,44 @@ public:
         dl_.text({bounds_.x + pos.x, bounds_.y + pos.y}, text, apply_alpha(color), scale);
     }
 
+    void draw_gradient_ring(const std::vector<cui::Color>& colors, float radius,
+                            float stroke_width = 3.0f, cui::Vec2 center = {-1, -1},
+                            float start_deg = -90.0f, float sweep_deg = 360.0f,
+                            int segments = 64) {
+        if (colors.empty() || radius <= 0.0f || stroke_width <= 0.0f || segments <= 0) return;
+        cui::Vec2 c{
+            center.x >= 0.0f ? (bounds_.x + center.x) : (bounds_.x + bounds_.w * 0.5f),
+            center.y >= 0.0f ? (bounds_.y + center.y) : (bounds_.y + bounds_.h * 0.5f)
+        };
+        const bool closed = std::abs(sweep_deg) >= 359.9f;
+        const size_t n_cols = colors.size();
+        const float stamp_r = stroke_width * 0.5f;
+        constexpr float kPi = 3.14159265358979323846f;
+        for (int i = 0; i <= segments; ++i) {
+            float frac = static_cast<float>(i) / static_cast<float>(segments);
+            cui::Color col = colors[0];
+            if (n_cols > 1) {
+                float span = closed ? static_cast<float>(n_cols) : static_cast<float>(n_cols - 1);
+                float pos = frac * span;
+                size_t idx0 = static_cast<size_t>(pos) % n_cols;
+                size_t idx1 = closed ? ((idx0 + 1) % n_cols) : std::min(idx0 + 1, n_cols - 1);
+                float t = pos - std::floor(pos);
+                auto lerp_u8 = [t](uint8_t a, uint8_t b) -> uint8_t {
+                    return static_cast<uint8_t>(std::clamp(std::round(a + (b - a) * t), 0.0f, 255.0f));
+                };
+                col = cui::Color::from_rgba(
+                    lerp_u8(colors[idx0].r(), colors[idx1].r()),
+                    lerp_u8(colors[idx0].g(), colors[idx1].g()),
+                    lerp_u8(colors[idx0].b(), colors[idx1].b()),
+                    lerp_u8(colors[idx0].a(), colors[idx1].a())
+                );
+            }
+            float ang = (start_deg + frac * sweep_deg) * (kPi / 180.0f);
+            cui::Vec2 pt{c.x + std::cos(ang) * radius, c.y + std::sin(ang) * radius};
+            dl_.circle(pt, stamp_r, apply_alpha(col));
+        }
+    }
+
 private:
     cui::DrawList& dl_;
     cui::Rect bounds_;
@@ -117,6 +156,8 @@ struct Modifier {
 
     bool has_click = false;
     bool block_child_input = false;
+    bool preserve_keyboard = false;
+    bool ripple = true;
     std::function<void()> on_click;
     std::function<void(DrawScope&)> draw_behind_fn;
 
@@ -168,6 +209,15 @@ struct Modifier {
     }
     Modifier& block_input(bool b = true) {
         block_child_input = b; return *this;
+    }
+    Modifier& keep_keyboard(bool keep = true) {
+        preserve_keyboard = keep; return *this;
+    }
+    Modifier& enable_ripple(bool r = true) {
+        ripple = r; return *this;
+    }
+    Modifier& no_ripple() {
+        ripple = false; return *this;
     }
     Modifier& draw_behind(std::function<void(DrawScope&)> fn) {
         draw_behind_fn = std::move(fn); return *this;

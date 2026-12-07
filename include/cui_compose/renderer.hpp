@@ -1,18 +1,15 @@
 #pragma once
 
+#include "render_backend.hpp"
 #include <cui/cui.hpp>
 
+#if CUI_BACKEND_GLES && defined(__ANDROID__)
 #include <GLES3/gl3.h>
 #include <algorithm>
 #include <cstddef>
 #include <vector>
 
 namespace cui::compose {
-
-struct TextureBinding {
-    size_t instance_index = 0;
-    GLuint tex_id = 0;
-};
 
 class ComposeRenderer {
 public:
@@ -237,6 +234,37 @@ public:
         glBindVertexArray(0);
     }
 
+    uint32_t upload_texture(const void* pixels, int w, int h, bool rgba) {
+        if (!pixels || w <= 0 || h <= 0) return 0;
+        GLuint tid = 0;
+        glGenTextures(1, &tid);
+        glBindTexture(GL_TEXTURE_2D, tid);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, rgba ? 4 : 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, rgba ? GL_RGBA8 : GL_R8, w, h, 0,
+                     rgba ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, pixels);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        return tid;
+    }
+
+    bool update_texture(uint32_t tex_id, const void* pixels, int w, int h, bool rgba) {
+        if (!tex_id || !pixels || w <= 0 || h <= 0) return false;
+        glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(tex_id));
+        glPixelStorei(GL_UNPACK_ALIGNMENT, rgba ? 4 : 1);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h,
+                        rgba ? GL_RGBA : GL_RED, GL_UNSIGNED_BYTE, pixels);
+        return true;
+    }
+
+    void destroy_texture(uint32_t tex_id) {
+        if (tex_id) {
+            GLuint tid = tex_id;
+            glDeleteTextures(1, &tid);
+        }
+    }
+
 private:
     static GLuint compile_shader(GLenum type, const char* src) {
         GLuint s = glCreateShader(type);
@@ -262,3 +290,5 @@ private:
 };
 
 } // namespace cui::compose
+
+#endif // CUI_BACKEND_GLES && __ANDROID__

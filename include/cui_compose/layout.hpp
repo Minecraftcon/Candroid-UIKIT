@@ -156,8 +156,8 @@ struct Arrangement {
         return {ArrangementKind::SpacedBy, space, v.bias};
     }
 
-    // Exact port of Compose Arrangement.arrange(totalSize, sizes, outPositions)
-    void arrange(float total_size, const float* sizes, size_t count, float* out_pos) const {
+    // Exact port of Compose Arrangement.arrange(totalSize, sizes, outPositions, rtl)
+    void arrange(float total_size, const float* sizes, size_t count, float* out_pos, bool rtl = false) const {
         if (count == 0) return;
 
         float consumed = 0.0f;
@@ -165,18 +165,34 @@ struct Arrangement {
 
         switch (kind) {
             case ArrangementKind::Start: {
-                float cur = 0.0f;
-                for (size_t i = 0; i < count; ++i) {
-                    out_pos[i] = cur;
-                    cur += sizes[i];
+                if (!rtl) {
+                    float cur = 0.0f;
+                    for (size_t i = 0; i < count; ++i) {
+                        out_pos[i] = cur;
+                        cur += sizes[i];
+                    }
+                } else {
+                    float cur = total_size;
+                    for (size_t i = 0; i < count; ++i) {
+                        cur -= sizes[i];
+                        out_pos[i] = cur;
+                    }
                 }
                 break;
             }
             case ArrangementKind::End: {
-                float cur = total_size - consumed;
-                for (size_t i = 0; i < count; ++i) {
-                    out_pos[i] = cur;
-                    cur += sizes[i];
+                if (!rtl) {
+                    float cur = total_size - consumed;
+                    for (size_t i = 0; i < count; ++i) {
+                        out_pos[i] = cur;
+                        cur += sizes[i];
+                    }
+                } else {
+                    float cur = consumed;
+                    for (size_t i = 0; i < count; ++i) {
+                        cur -= sizes[i];
+                        out_pos[i] = cur;
+                    }
                 }
                 break;
             }
@@ -216,18 +232,30 @@ struct Arrangement {
                 break;
             }
             case ArrangementKind::SpacedBy: {
-                float cur = 0.0f;
-                float last_space = 0.0f;
-                for (size_t i = 0; i < count; ++i) {
-                    out_pos[i] = cur;
-                    last_space = std::min(spacing, std::max(0.0f, total_size - (cur + sizes[i])));
-                    cur += sizes[i] + last_space;
-                }
-                float total_used = cur - last_space;
-                float free_space = total_size - total_used;
-                if (free_space > 0.0f) {
-                    float shift = std::round(free_space * 0.5f * (1.0f + align_bias));
-                    for (size_t i = 0; i < count; ++i) out_pos[i] += shift;
+                if (!rtl) {
+                    float cur = 0.0f;
+                    float last_space = 0.0f;
+                    for (size_t i = 0; i < count; ++i) {
+                        out_pos[i] = cur;
+                        last_space = std::min(spacing, std::max(0.0f, total_size - (cur + sizes[i])));
+                        cur += sizes[i] + last_space;
+                    }
+                    float total_used = cur - last_space;
+                    float free_space = total_size - total_used;
+                    if (free_space > 0.0f) {
+                        float shift = std::round(free_space * 0.5f * (1.0f + align_bias));
+                        for (size_t i = 0; i < count; ++i) out_pos[i] += shift;
+                    }
+                } else {
+                    float total_used = consumed + spacing * static_cast<float>(count > 1 ? count - 1 : 0);
+                    float free_space = std::max(0.0f, total_size - total_used);
+                    float shift = std::round(free_space * 0.5f * (1.0f - align_bias));
+                    float cur = total_size - shift;
+                    for (size_t i = 0; i < count; ++i) {
+                        cur -= sizes[i];
+                        out_pos[i] = cur;
+                        cur -= spacing;
+                    }
                 }
                 break;
             }
